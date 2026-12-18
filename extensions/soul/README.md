@@ -1,15 +1,21 @@
 # soul
 
-Pi 1.0 extension that adds `## Avoid Overengineering` and four test-policy
-bullets for these exact model IDs:
+For provider `ds` with model ID `deepseek-flash` and provider `homelab` with
+model ID `ccx/deepseek-flash`, Soul prepends a concise reasoning and response
+instruction to the full chained system prompt. This does not change the
+thinking level or enforce a token limit.
+
+## GPT policy
+
+Soul adds `## Avoid Overengineering` and four test-policy bullets for these
+exact model IDs:
 
 - `gpt-6-astra`
 - `gpt-6.1-sol`
 - `gpt-6-luna`
 
-The policy lives in [`soul.ts`](./soul.ts). All other models receive no Soul
-policy, with or without global instructions. No instruction file is written
-on disk.
+Both policies live in [`soul.ts`](./soul.ts). No instruction file is written
+on disk. Only the GPT policy depends on whether global instructions are loaded:
 
 - **Global AGENTS loaded:** the policy is appended to the **in-memory global
   AGENTS content**, following the existing global instructions and before
@@ -41,7 +47,7 @@ on disk.
 ## Verification
 
 ```sh
-node --import tsx --test packages/extensions/soul/soul.test.ts
+node --import tsx --test extensions/soul/soul.test.ts
 ```
 
 Unit tests cover model selection, the global-context path, the system-prompt

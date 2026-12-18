@@ -1,6 +1,7 @@
 import { getAgentDir, type ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { basename, dirname, resolve } from "node:path";
 
+const DEEPSEEK_FLASH_POLICY = "Minimize thinking tokens. Reason only as much as necessary. Do not loop, re-evaluate correct ideas, or generate long theoretical discussions. Prefer action and verification over endless deliberation. Be concise in both thinking and final response.";
 const ANTI_OVERENGINEERING_MODELS = new Set(["gpt-6-astra", "gpt-6.1-sol", "gpt-6-luna"]);
 const GLOBAL_CONTEXT_NAMES = new Set([
 	"AGENTS.override.md", "AGENTS.md", "AGENTS.MD", "CLAUDE.md", "CLAUDE.MD",
@@ -14,7 +15,15 @@ const ANTI_OVERENGINEERING_POLICY = `## Avoid Overengineering
 
 export default function soulExtension(pi: ExtensionAPI) {
 	pi.on("before_agent_start", (event, ctx) => {
-		if (!ANTI_OVERENGINEERING_MODELS.has(ctx.model?.id ?? "")) return;
+		const model = ctx.model;
+		if (!model) return;
+		if (
+			(model.provider === "ds" && model.id === "deepseek-flash") ||
+			(model.provider === "homelab" && model.id === "ccx/deepseek-flash")
+		) {
+			return { systemPrompt: `${DEEPSEEK_FLASH_POLICY}\n\n${event.systemPrompt}` };
+		}
+		if (!ANTI_OVERENGINEERING_MODELS.has(model.id)) return;
 
 		const agentDir = resolve(getAgentDir());
 		const globalContext = event.systemPromptOptions.contextFiles.find((file) =>

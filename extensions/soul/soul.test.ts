@@ -37,6 +37,17 @@ function run(id: string | undefined, files: { path: string; content: string }[])
 	);
 }
 
+test("only configured DeepSeek Flash routes prepend the policy to the full chained prompt", () => {
+	const files = [globalFile(), { ...project }];
+	const event = { systemPrompt: basePrompt, systemPromptOptions: { contextFiles: files } };
+	const expected = { systemPrompt: "Minimize thinking tokens. Reason only as much as necessary. Do not loop, re-evaluate correct ideas, or generate long theoretical discussions. Prefer action and verification over endless deliberation. Be concise in both thinking and final response.\n\n" + basePrompt };
+	for (const model of [{ provider: "ds", id: "deepseek-flash" }, { provider: "homelab", id: "ccx/deepseek-flash" }]) {
+		assert.deepEqual(handler(event, { model }), expected);
+	}
+	assert.equal(handler(event, { model: { provider: "tmp", id: "deepseek-flash" } }), undefined);
+	assert.deepEqual(files, [globalFile(), project]);
+});
+
 function globalFile(name = "AGENTS.md") {
 	return { path: join(agentDir, name), content: "Global instructions\n" };
 }
