@@ -14,9 +14,10 @@ as the terminal gets narrower.
 | `/perf reset` | Clear measurements on this branch without changing the display mode. |
 
 Perf writes versioned `perf:v1` custom entries in the Pi session file: one
-`turn` record containing the completed request sample and/or timed tool spans,
-a session-scoped `mode` record only when display mode changes, and a branch-local
-`reset` marker. A turn normally flushes after Pi has saved the assistant message and tool results.
+`turn` record containing a completed request sample or a failure marker, plus
+any timed tool spans; a session-scoped `mode` record only when display mode
+changes; and a branch-local `reset` marker. A turn normally flushes after Pi has
+saved the assistant message and tool results.
 Because the measurements follow that entry in the tree, choosing the exact
 assistant message as a branch point can leave its later timing entry behind.
 Reload, resume and `/tree` replay only the active branch and keep only the
@@ -44,15 +45,18 @@ Perf currently measures client timing only. It has no server timing adapters.
   hook, or turn start when that hook is unavailable. This includes network,
   queueing, and any invisible work before the first output. Request time runs
   to the last observed output (assistant start if no output); trailers are not
-  included. Failed or aborted requests do not contribute completed samples.
+  included. Failed, aborted, or unfinished requests clear the status display
+  without discarding older panel samples.
 - **PP≈** is `(input + cacheWrite) / TTFT seconds`: a client-side proxy for
   uncached prompt throughput, **not** server-reported prefill speed. No known
   TTFT or a zero denominator means no rate.
 - **Cache hit** is `cacheRead / (input + cacheRead + cacheWrite)`, when the total
   prompt size is available. The full line's `In` / `Out` shows total prompt tokens
   (including cache) and provider-reported output tokens for the latest request.
-  While another request streams, it shows only that live request and leaves
-  unavailable usage blank; changing models does not show the prior model’s rate.
+  A live request stays visible even if you switch models mid-stream, without
+  borrowing earlier usage. A completed request is shown only for the model
+  selected when it began. For virtual models, the panel groups by the actual
+  serving model instead.
 - **Tools** are timed separately from model requests using Pi's reported tool
   duration when available. During local tools, the display keeps the previous
   completed request instead of letting TPS decay. Parallel tool spans can overlap.

@@ -20,6 +20,7 @@ export type Live = { elapsedMs: number; ttftMs: number | null; tps: number | nul
 
 type Start = { at: number; mono: number };
 type Request = Start & {
+	hasPayload?: boolean;
 	openedAt?: number;
 	first?: number;
 	last?: number;
@@ -54,8 +55,8 @@ function liveRate(request: Request, now: number): number | null {
 	expireDeltas(request, now);
 	if (request.first === undefined) return null;
 	if (request.windowChars === 0) return 0;
-	if (decodeTime(request) === null) return null;
 	const elapsedMs = Math.min(now - request.first, TPS_WINDOW_MS);
+	if (elapsedMs < 1) return null;
 	// Keep the character estimate live-only; settled samples use final usage.
 	return (request.windowChars / 4) * 1000 / elapsedMs;
 }
@@ -67,8 +68,9 @@ export function track(pi: ExtensionAPI, cb: {
 	live: (v: Live | null) => void;
 	sample: (s: Sample) => void;
 	tool: (s: ToolSpan) => void;
+	// Notified before live(null) if the current response fails or is interrupted.
+	failed?: () => void;
 }): () => void {
-	let turn: Start | undefined;
 	let request: Request | undefined;
 	let ticker: ReturnType<typeof setInterval> | undefined;
 	const pendingTools = new Map<string, Start & { finished?: number }>();
@@ -93,7 +95,6 @@ export function track(pi: ExtensionAPI, cb: {
 
 	function end() {
 		const wasLive = request !== undefined;
-		turn = undefined;
 		request = undefined;
 		clearInterval(ticker);
 		ticker = undefined;
@@ -105,23 +106,29 @@ export function track(pi: ExtensionAPI, cb: {
 		end();
 	}
 
+	function fail() {
+		try {
+			cb.failed?.();
+		} finally {
+			end();
+		}
+	}
+
 	pi.on("turn_start", () => {
 		reset();
-		turn = start();
+		// Bridged providers may never supply a payload hook; show the wait now.
+		begin(start());
 	});
 	pi.on("before_provider_request", () => {
-		// Pi can also emit the payload hook for a cache warmer. Ignore hooks
-		// outside the turn's response window, including during tool execution.
-		if (turn && request?.openedAt === undefined) begin(start());
-		// Retries internal to a transport can reuse the payload without a new
-		// hook. Their waiting time is part of this logical request's TTFT.
+		// Calibrate the provisional origin exactly once. Retries within the
+		// response window are part of the logical request's observed latency.
+		// Also ignore hooks outside the window (e.g. warming during tools).
+		if (!request || request.hasPayload || request.openedAt !== undefined) return;
+		Object.assign(request, start(), { hasPayload: true });
+		publish();
 	});
 	pi.on("message_start", ({ message }) => {
-		if (message.role !== "assistant" || !turn) return;
-		const now = performance.now();
-		// Bridged providers don't always supply the payload hook.
-		if (!request) begin(turn);
-		if (request) request.openedAt ??= now;
+		if (message.role === "assistant" && request) request.openedAt ??= performance.now();
 	});
 	pi.on("message_update", ({ message, assistantMessageEvent: update }) => {
 		if (message.role !== "assistant" || request?.openedAt === undefined) return;
@@ -145,9 +152,13 @@ export function track(pi: ExtensionAPI, cb: {
 	});
 	pi.on("message_end", ({ message }) => {
 		const completed = request;
-		if (message.role !== "assistant" || completed?.openedAt === undefined) return;
+		if (message.role !== "assistant" || !completed) return;
+		if (message.stopReason === "error" || message.stopReason === "aborted") {
+			fail();
+			return;
+		}
+		if (completed.openedAt === undefined) return;
 		end();
-		if (message.stopReason === "error" || message.stopReason === "aborted") return;
 		const output = count(message.usage?.output);
 		cb.sample({
 			at: completed.at,
@@ -186,7 +197,10 @@ export function track(pi: ExtensionAPI, cb: {
 	});
 
 	pi.on("turn_end", reset);
-	pi.on("agent_end", reset);
+	pi.on("agent_end", () => {
+		pendingTools.clear();
+		if (request) fail();
+	});
 	pi.on("agent_settled", reset);
 	pi.on("session_start", reset);
 	pi.on("session_tree", reset);

@@ -23,17 +23,17 @@ function fixture(options = {}) {
 	};
 }
 
-async function request(f: ReturnType<typeof fixture>, tick: (ms: number) => void, ctx = f.ctx) {
+async function request(f: ReturnType<typeof fixture>, tick: (ms: number) => void, ctx = f.ctx, message = assistant) {
 	await f.emit("turn_start", {}, ctx);
 	await f.emit("before_provider_request", {}, ctx);
 	tick(842);
-	await f.emit("message_start", { message: assistant }, ctx);
-	const delta = { message: assistant, assistantMessageEvent: { type: "text_delta", delta: "fixture response" } };
+	await f.emit("message_start", { message }, ctx);
+	const delta = { message, assistantMessageEvent: { type: "text_delta", delta: "fixture response" } };
 	await f.emit("message_update", delta, ctx);
 	tick(1000);
 	await f.emit("message_update", delta, ctx);
 	tick(500);
-	await f.emit("message_end", { message: assistant }, ctx);
+	await f.emit("message_end", { message }, ctx);
 }
 
 test("compact/full/off are exclusive; tools do not decay the settled status; panel still opens off", async (t) => {
@@ -159,12 +159,65 @@ test("model changes hide mismatched history and an active request never borrows 
 	await f.command("full");
 	const widget = f.ctx.ui.setWidget.calls.at(-1)[1]({ requestRender() {} }, f.ctx.ui.theme);
 	assert.equal(widget.render(120)[0], "");
-	await f.emit("model_select", { model: { provider: "fixture", id: "mock" } });
 	await f.emit("turn_start");
 	await f.emit("before_provider_request");
-	assert.match(widget.render(120)[0], /^◷ 0\.00s$/);
+	assert.equal(widget.render(120)[0], "◷ 0.00s");
+	await f.emit("model_select", { model: { provider: "fixture", id: "mock" } });
+	assert.equal(widget.render(120)[0], "◷ 0.00s", "an active request survives a switch back to the previous model");
 	await f.emit("agent_end");
-	assert.match(widget.render(120)[0], /TG 86 t\/s/);
+	assert.equal(widget.render(120)[0], "", "an unfinished request never restores the earlier result");
+	const restored = fixture({ entries: f.branch(), model: { provider: "fixture", id: "mock" } });
+	await restored.emit("session_start", { reason: "reload" });
+	const restoredWidget = restored.ctx.ui.setWidget.calls.at(-1)[1]({ requestRender() {} }, restored.ctx.ui.theme);
+	assert.equal(restoredWidget.render(120)[0], "");
+});
+
+test("virtual model completion stays visible after reload; the sample records the physical model", async (t) => {
+	let now = 0;
+	t.mock.method(performance, "now", () => now);
+	const model = { provider: "router", id: "auto" };
+	const physical = { ...assistant, provider: "fixture", model: "physical" };
+	const f = fixture({ model });
+	await f.emit("session_start");
+	await request(f, (ms) => { now += ms; }, f.ctx, physical);
+	assert.deepEqual(f.ctx.ui.setStatus.calls.at(-1), ["perf", "◷ 0.84s · 86 t/s"]);
+	await f.emit("turn_end");
+	assert.equal(f.entries[0][1].sample.model, "fixture/physical");
+	const restored = fixture({ model, entries: f.branch() });
+	await restored.emit("session_start", { reason: "reload" });
+	assert.deepEqual(restored.ctx.ui.setStatus.calls.at(-1), ["perf", "◷ 0.84s · 86 t/s"]);
+	await restored.emit("model_select", { model: { provider: "fixture", id: "physical" } });
+	assert.deepEqual(restored.ctx.ui.setStatus.calls.at(-1), ["perf", undefined]);
+});
+
+test("abort/error hide the older success both now and after branch replay, without losing its sample", async (t) => {
+	let now = 0;
+	t.mock.method(performance, "now", () => now);
+	const tick = (ms: number) => { now += ms; };
+	for (const stopReason of ["aborted", "error"]) {
+		const f = fixture();
+		await f.emit("session_start");
+		await request(f, tick);
+		await f.emit("turn_end");
+		const failure = { ...assistant, stopReason };
+		await request(f, tick, f.ctx, failure);
+		assert.deepEqual(f.ctx.ui.setStatus.calls.at(-1), ["perf", undefined]);
+		await f.emit("turn_end");
+		assert.deepEqual(f.entries[1][1], { kind: "turn", failed: true });
+		await f.command("");
+		assert.equal(f.custom.calls.length, 1);
+		const goodBranch = f.branch().slice(0, 1);
+		// Pi can leave the perf entry behind when /tree lands on the assistant.
+		const failedAssistantBranch = [...goodBranch, { type: "message", message: failure }];
+		const restored = fixture({ entries: goodBranch });
+		await restored.emit("session_start", { reason: "reload" });
+		assert.deepEqual(restored.ctx.ui.setStatus.calls.at(-1), ["perf", "◷ 0.84s · 86 t/s"]);
+		for (const branch of [failedAssistantBranch, f.branch()]) {
+			const branchCtx = createMockContext({ entries: branch, ui: restored.ctx.ui });
+			await restored.emit("session_tree", {}, branchCtx);
+			assert.deepEqual(restored.ctx.ui.setStatus.calls.at(-1), ["perf", undefined]);
+		}
+	}
 });
 
 test("reset flushes staged finals before its marker; tree does not flush old data into the destination", async (t) => {

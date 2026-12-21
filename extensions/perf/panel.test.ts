@@ -303,6 +303,16 @@ test("tiny heights still render without crashing", () => {
 	}
 });
 
+test("zero visible body rows suppress scroll hints and limits", () => {
+	const options = { width: 80, height: 3, tab: "trace" } as const;
+	const samples = fixtureSamples();
+	const tools = fixtureTools();
+	const text = renderPanelLines(samples, tools, options).join("\n");
+	assert.match(text, /Esc/);
+	assert.doesNotMatch(text, /scroll|1–0/);
+	assert.equal(getPanelScrollLimit(samples, tools, options), 0);
+});
+
 test("format helpers produce compact readable values", () => {
 	assert.equal(formatRate(null), "--");
 	assert.equal(formatRate(92.857), "92.9");
@@ -311,7 +321,12 @@ test("format helpers produce compact readable values", () => {
 	assert.equal(formatDuration(null), "--");
 	assert.equal(formatDuration(766.67), "767ms");
 	assert.equal(formatDuration(6000), "6s");
+	assert.equal(formatDuration(59_930), "59.9s");
+	assert.equal(formatDuration(59_999), "1m0s");
 	assert.equal(formatDuration(65_000), "1m5s");
+	assert.equal(formatDuration(119_499), "1m59s");
+	assert.equal(formatDuration(119_500), "2m0s");
+	assert.equal(formatDuration(3_599_600), "60m0s");
 	assert.equal(formatPercent(null), "--");
 	assert.equal(formatPercent(2500 / 3000), "83.3%");
 });
@@ -326,11 +341,16 @@ test("narrow requests rows keep TG visible instead of only wide columns", () => 
 });
 
 test("showPanel opens, switches tabs, scrolls, and Escape closes", async () => {
-	const samples = fixtureSamples();
+	const samples = Array.from({ length: 75 }, (_, i) => ({
+		...fixtureSamples()[2]!,
+		at: 1700000000000 + i * 3000,
+		model: i === 0 ? "fixture/oldest" : "fixture/other",
+	}));
 	const tools = fixtureTools();
 	let component:
 		| {
 				render(width: number): string[];
+				capturesViewportInput: boolean;
 				handleInput(data: string): void;
 				invalidate(): void;
 		  }
@@ -343,7 +363,14 @@ test("showPanel opens, switches tabs, scrolls, and Escape closes", async () => {
 			renderRequests += 1;
 		},
 	};
-	const fakeTheme = { fg: (_color: string, text: string) => text, bold: (text: string) => text };
+	let formattedOldest = 0;
+	const fakeTheme = {
+		fg: (_color: string, text: string) => {
+			if (text.includes("fixture/oldest")) formattedOldest++;
+			return text;
+		},
+		bold: (text: string) => text,
+	};
 	const fakeKeybindings = { matches: (_data: string, _binding: string) => false };
 	const fakeContext = {
 		mode: "tui",
@@ -356,7 +383,12 @@ test("showPanel opens, switches tabs, scrolls, and Escape closes", async () => {
 					keys: typeof fakeKeybindings,
 					done: (value: undefined) => void,
 				) => typeof component,
+				options: unknown,
 			): Promise<void> => {
+				assert.deepEqual(options, {
+					overlay: true,
+					overlayOptions: { anchor: "top-left", width: "100%", maxHeight: "100%" },
+				});
 				component = factory(fakeTui, fakeTheme, fakeKeybindings, () => {
 					closed += 1;
 				});
@@ -367,10 +399,30 @@ test("showPanel opens, switches tabs, scrolls, and Escape closes", async () => {
 
 	await showPanel(fakeContext, samples, tools);
 	assert.ok(component, "custom() received a component");
+	assert.equal(component.capturesViewportInput, true);
 	assert.match(component.render(80).join("\n"), /\[1 Overview\]/);
 	component.handleInput("2");
-	assert.match(component.render(80).join("\n"), /\[2 Requests\]/);
-	assert.match(component.render(80).join("\n"), /\s3\s+anthropic\/claude-test/);
+	const initial = component.render(80);
+	assert.equal(initial.length, 24);
+	assert.match(initial.join("\n"), /\[2 Requests\]/);
+	assert.doesNotMatch(initial.join("\n"), /fixture\/oldest/);
+	const buildsBeforeScroll = formattedOldest;
+	assert.ok(buildsBeforeScroll > 0);
+	component.handleInput("\x1b[6~"); // PageDown
+	assert.notDeepEqual(component.render(80), initial);
+	component.handleInput("\x1b[5~"); // PageUp
+	assert.deepEqual(component.render(80), initial);
+	component.handleInput("\x1b[F"); // End
+	assert.match(component.render(80).join("\n"), /fixture\/oldest/);
+	assert.equal(formattedOldest, buildsBeforeScroll, "scrolling reuses formatted body");
+	fakeTui.terminal.rows = 16;
+	component.handleInput("\x1b[F");
+	const resized = component.render(80);
+	assert.equal(resized.length, 16);
+	assert.match(resized.join("\n"), /fixture\/oldest/);
+	assert.equal(formattedOldest, buildsBeforeScroll, "same content width reuses formatted body");
+	component.render(72);
+	assert.ok(formattedOldest > buildsBeforeScroll, "width change rebuilds formatted body");
 	assert.ok(renderRequests > 0);
 	component.handleInput("4");
 	assert.match(component.render(80).join("\n"), /\[4 Trace\]/);

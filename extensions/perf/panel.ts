@@ -245,10 +245,10 @@ export function formatDuration(ms: number | null | undefined): string {
 	if (!finite(ms)) return "--";
 	const sign = ms < 0 ? "-" : "";
 	const abs = Math.abs(ms);
-	if (abs >= 60_000) {
-		const minutes = Math.floor(abs / 60_000);
-		const seconds = Math.round((abs % 60_000) / 1000);
-		return `${sign}${minutes}m${seconds}s`;
+	const tenths = Math.round(abs / 100);
+	if (tenths >= 600) {
+		const seconds = Math.round(abs / 1000);
+		return `${sign}${Math.floor(seconds / 60)}m${seconds % 60}s`;
 	}
 	if (abs < 1000) return `${sign}${Math.round(abs)}ms`;
 	if (abs < 10_000) return `${sign}${trimNumber(abs / 1000, 2)}s`;
@@ -792,27 +792,23 @@ export function getPanelScrollLimit(
 	const framed = usesFrame(width, height);
 	const inner = contentInnerWidth(width, framed);
 	const body = buildPanelBody(samples, tools, tab, inner, style);
-	return Math.max(0, body.length - bodyRowsFor(width, height));
+	return maxBodyScroll(body.length, bodyRowsFor(width, height));
 }
 
-function renderPanel(pair: {
-	samples: readonly Sample[];
-	tools: readonly ToolSpan[];
-	options: RenderPanelOptions;
-}): string[] {
-	const { samples, tools, options } = pair;
+function maxBodyScroll(length: number, rows: number): number {
+	return rows > 0 ? Math.max(0, length - rows) : 0;
+}
+
+function renderBody(body: readonly string[], options: RenderPanelOptions): string[] {
 	const width = normalizeWidth(options.width);
 	const height = normalizeHeight(options.height);
 	const tab = normalizeTab(options.tab);
 	const style = options.style ?? PLAIN_PANEL_STYLE;
 	const framed = usesFrame(width, height);
 	const inner = contentInnerWidth(width, framed);
-	const body = buildPanelBody(samples, tools, tab, inner, style);
-	const rows = Math.max(0, height - (framed ? 4 : 3));
-	const maxScroll = Math.max(0, body.length - rows);
-	const scroll = Math.min(maxScroll, Math.max(0, finite(options.scroll) ? Math.floor(options.scroll) : 0));
-	const view = sliceBody(body, rows, scroll);
-	const scrollable = maxScroll > 0;
+	const rows = bodyRowsFor(width, height);
+	const view = sliceBody(body, rows, options.scroll ?? 0);
+	const scrollable = maxBodyScroll(body.length, rows) > 0;
 	const tabsLine = renderTabs(tab, inner, style);
 	const hints = renderHints(style, inner, scrollable, view.start, view.end, body.length);
 	const activeTab = PANEL_TABS.find((entry) => entry.id === tab) ?? PANEL_TABS[0]!;
@@ -848,7 +844,11 @@ export function renderPanelLines(
 	tools: readonly ToolSpan[],
 	options: RenderPanelOptions,
 ): string[] {
-	return renderPanel({ samples, tools, options });
+	const width = normalizeWidth(options.width);
+	const height = normalizeHeight(options.height);
+	const inner = contentInnerWidth(width, usesFrame(width, height));
+	const body = buildPanelBody(samples, tools, normalizeTab(options.tab), inner, options.style ?? PLAIN_PANEL_STYLE);
+	return renderBody(body, options);
 }
 
 /**
@@ -873,43 +873,32 @@ export async function showPanel(
 	const state: { tab: PanelTab; scroll: number } = { tab: "overview", scroll: 0 };
 
 	await ctx.ui.custom<void>((tui, theme, keybindings, done) => {
-		let cache:
-			| { width: number; height: number; tab: PanelTab; scroll: number; lines: string[] }
-			| undefined;
+		const style = panelStyleFromTheme(theme);
+		let cache: { inner: number; tab: PanelTab; body: string[] } | undefined;
 		let lastWidth = 80;
-		let lastHeight = 24;
-
-		const currentHeight = (): number => {
-			const rows = tui?.terminal?.rows;
-			return finite(rows) ? Math.max(1, Math.floor(rows)) : 24;
-		};
-		const invalidate = (): void => {
-			cache = undefined;
-		};
-		const requestRender = (): void => {
-			invalidate();
-			tui.requestRender();
+		const currentHeight = (): number => normalizeHeight(tui.terminal.rows);
+		const bodyFor = (width: number, height: number): string[] => {
+			const inner = contentInnerWidth(width, usesFrame(width, height));
+			if (cache?.inner !== inner || cache.tab !== state.tab) {
+				cache = { inner, tab: state.tab, body: buildPanelBody(sampleSnapshot, toolSnapshot, state.tab, inner, style) };
+			}
+			return cache.body;
 		};
 		const scrollLimit = (): number => {
-			const style = panelStyleFromTheme(theme);
-			return getPanelScrollLimit(sampleSnapshot, toolSnapshot, {
-				width: lastWidth,
-				height: lastHeight,
-				tab: state.tab,
-				style,
-			});
+			const height = currentHeight();
+			return maxBodyScroll(bodyFor(lastWidth, height).length, bodyRowsFor(lastWidth, height));
 		};
 		const setScroll = (next: number): void => {
 			const clamped = Math.min(scrollLimit(), Math.max(0, next));
 			if (clamped === state.scroll) return;
 			state.scroll = clamped;
-			requestRender();
+			tui.requestRender();
 		};
 		const selectTab = (nextTab: PanelTab): void => {
 			if (nextTab === state.tab) return;
 			state.tab = nextTab;
 			state.scroll = 0;
-			requestRender();
+			tui.requestRender();
 		};
 		const cycleTab = (delta: number): void => {
 			const index = PANEL_TABS.findIndex((entry) => entry.id === state.tab);
@@ -919,34 +908,17 @@ export async function showPanel(
 		};
 
 		return {
-			invalidate,
+			capturesViewportInput: true,
+			invalidate() {
+				cache = undefined;
+			},
 			render(width: number): string[] {
 				lastWidth = width;
-				lastHeight = currentHeight();
-				const height = lastHeight;
-				if (
-					cache &&
-					cache.width === width &&
-					cache.height === height &&
-					cache.tab === state.tab &&
-					cache.scroll === state.scroll
-				) {
-					return cache.lines;
-				}
-				const style = panelStyleFromTheme(theme);
-				const limit = getPanelScrollLimit(sampleSnapshot, toolSnapshot, {
-					width,
-					height,
-					tab: state.tab,
-					style,
-				});
-				state.scroll = Math.min(limit, Math.max(0, state.scroll));
-				const lines = renderPanel({
-					samples: sampleSnapshot,
-					tools: toolSnapshot,
-					options: { width, height, tab: state.tab, scroll: state.scroll, style },
-				});
-				cache = { width, height, tab: state.tab, scroll: state.scroll, lines };
+				const height = currentHeight();
+				const body = bodyFor(width, height);
+				state.scroll = Math.min(state.scroll, maxBodyScroll(body.length, bodyRowsFor(width, height)));
+				const lines = renderBody(body, { width, height, tab: state.tab, scroll: state.scroll, style });
+				while (lines.length < height) lines.push("");
 				return lines;
 			},
 			handleInput(data: string): void {
@@ -972,7 +944,7 @@ export async function showPanel(
 					cycleTab(1);
 					return;
 				}
-				const page = Math.max(1, panelBodyRows(lastWidth, lastHeight) - 1);
+				const page = Math.max(1, panelBodyRows(lastWidth, currentHeight()) - 1);
 				if (matchesKey(data, "up")) setScroll(state.scroll - 1);
 				else if (matchesKey(data, "down")) setScroll(state.scroll + 1);
 				else if (matchesKey(data, "pageUp")) setScroll(state.scroll - page);
@@ -981,5 +953,5 @@ export async function showPanel(
 				else if (matchesKey(data, "end")) setScroll(scrollLimit());
 			},
 		};
-	});
+	}, { overlay: true, overlayOptions: { anchor: "top-left", width: "100%", maxHeight: "100%" } });
 }

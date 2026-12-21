@@ -17,9 +17,14 @@ function fixture(t: TestContext) {
 	const live: (Live | null)[] = [];
 	const samples: Sample[] = [];
 	const tools: ToolSpan[] = [];
+	const lifecycle: string[] = [];
 	const pi = { on: (name: string, handler: (event: unknown) => void) => handlers.set(name, handler) };
 	const reset = track(pi as unknown as ExtensionAPI, {
-		live: (value) => live.push(value),
+		live: (value) => {
+			live.push(value);
+			if (!value) lifecycle.push("clear");
+		},
+		failed: () => lifecycle.push("failed"),
 		sample: (value) => samples.push(value),
 		tool: (value) => tools.push(value),
 	});
@@ -28,7 +33,7 @@ function fixture(t: TestContext) {
 		handlers.get(type)?.({ ...data, type });
 	}
 	return {
-		live, samples, tools, emit, reset,
+		live, samples, tools, lifecycle, emit, reset,
 		advance(ms: number) { mono += ms; wall += ms; },
 		shiftWall(ms: number) { wall += ms; },
 		open() { emit("message_start", { message: assistant }); },
@@ -122,20 +127,31 @@ test("live TPS rolls over three seconds, decays without deltas, and recovers wit
 	assert.equal(f.live.length, renders); // Request completion stops timer-driven refresh.
 });
 
-test("one burst or sub-ms co-delivery has latency and final counts but no fabricated TPS", (t) => {
+test("one burst or sub-ms co-delivery decays live but has no final TPS", (t) => {
 	const f = fixture(t);
 	for (const coDelivery of [false, true]) {
 		f.emit("turn_start");
-		// Bridged provider: no payload hook.
+		// Bridged provider: no payload hook. The timer runs before message_start.
+		assert.deepEqual(f.live.at(-1), { elapsedMs: 0, ttftMs: null, tps: null });
 		f.advance(400);
+		t.mock.timers.tick(200);
+		assert.deepEqual(f.live.at(-1), { elapsedMs: 400, ttftMs: null, tps: null });
 		f.open();
-		f.update("toolcall_delta", "{}");
+		f.update("toolcall_delta", "{}{}");
 		if (coDelivery) {
 			f.advance(0.25);
 			f.update("text_delta", "more");
 		}
 		assert.equal(f.live.at(-1)?.tps, null);
+		f.advance(coDelivery ? 499.75 : 500);
+		t.mock.timers.tick(200);
+		assert.equal(f.live.at(-1)?.tps, coDelivery ? 4 : 2);
 		f.advance(500);
+		t.mock.timers.tick(200);
+		assert.equal(f.live.at(-1)?.tps, coDelivery ? 2 : 1);
+		f.advance(2001);
+		t.mock.timers.tick(200);
+		assert.equal(f.live.at(-1)?.tps, 0);
 		f.finish();
 		assert.equal(f.samples.at(-1)?.ttftMs, 400);
 		assert.equal(f.samples.at(-1)?.decodeMs, null);
@@ -185,14 +201,20 @@ test("retry, error, abort, and session resets never reuse a stale request", (t) 
 	assert.equal(f.live.at(-1), null);
 
 	f.emit("turn_start");
+	f.advance(200); // The provisional wait must not affect measured TTFT.
+	t.mock.timers.tick(200);
+	assert.equal(f.live.at(-1)?.elapsedMs, 200);
 	f.emit("before_provider_request");
+	assert.equal(f.live.at(-1)?.elapsedMs, 0);
 	f.advance(5000); // Retry waiting before Pi exposes the next payload.
+	t.mock.timers.tick(200);
 	f.emit("before_provider_request");
+	assert.equal(f.live.at(-1)?.elapsedMs, 5000);
 	f.advance(40);
 	f.open();
 	f.update("text_delta", "fresh");
 	f.finish();
-	assert.deepEqual(f.samples, [{ at: epoch + 5000, model: "p/m", requestMs: 40, ttftMs: 40, decodeMs: null, ...usage }]);
+	assert.deepEqual(f.samples, [{ at: epoch + 200, model: "p/m", requestMs: 5040, ttftMs: 5040, decodeMs: null, ...usage }]);
 
 	f.emit("turn_start");
 	f.emit("before_provider_request");
@@ -201,6 +223,29 @@ test("retry, error, abort, and session resets never reuse a stale request", (t) 
 	f.finish();
 	assert.equal(f.samples.length, 1);
 	assert.equal(f.live.at(-1), null);
+});
+
+test("an interrupted request reports failure once, before clearing live", (t) => {
+	const f = fixture(t);
+	for (const terminal of ["error", "aborted", "agent_end"] as const) {
+		f.emit("turn_start");
+		if (terminal === "error") f.open();
+		if (terminal !== "agent_end") f.finish(usage, terminal);
+		f.emit("agent_end");
+		assert.deepEqual(f.lifecycle.splice(0), ["failed", "clear"]);
+	}
+	assert.deepEqual(f.samples, []);
+	const renders = f.live.length;
+	t.mock.timers.tick(600);
+	assert.equal(f.live.length, renders);
+
+	f.emit("turn_start");
+	f.open();
+	f.finish();
+	f.emit("agent_end");
+	f.emit("turn_start");
+	f.reset();
+	assert.deepEqual(f.lifecycle, ["clear", "clear"]);
 });
 
 test("tool spans use execute-only host durations and match parallel calls by ID", (t) => {

@@ -6,7 +6,7 @@ import { compactLine, fullLine } from "./presentation.js";
 const KEY = "perf";
 const ENTRY = "perf:v1";
 type Mode = "compact" | "full" | "off";
-type TurnData = { kind: "turn"; sample?: Sample; tools?: ToolSpan[] };
+type TurnData = { kind: "turn"; sample?: Sample; selectedModel?: string; failed?: true; tools?: ToolSpan[] };
 type RecordData =
 	| { kind: "mode"; mode: Mode }
 	| { kind: "reset" }
@@ -54,15 +54,15 @@ export default function perf(pi: ExtensionAPI): void {
 	let tools: ToolSpan[] = [];
 	let pending: TurnData = { kind: "turn" };
 	let selectedModel: string | undefined;
-	let liveModel: string | undefined;
+	let requestModel: string | undefined;
+	let latest: { sample: Sample; selectedModel: string } | undefined;
 	let status: string | undefined;
 	let widgetInstalled = false;
 	let redrawWidget: (() => void) | undefined;
 
 	function visibleRequest(): [Sample | undefined, Live | null] {
-		const last = pending.sample ?? samples.at(-1);
-		return [!selectedModel || last?.model === selectedModel ? last : undefined,
-			liveModel === selectedModel ? live : null];
+		if (live) return [undefined, live];
+		return [!selectedModel || latest?.selectedModel === selectedModel ? latest?.sample : undefined, null];
 	}
 
 	function publish(): void {
@@ -95,6 +95,7 @@ export default function perf(pi: ExtensionAPI): void {
 	function clearData(): void {
 		samples = [];
 		tools = [];
+		latest = undefined;
 	}
 
 	function apply(value: unknown): void {
@@ -102,7 +103,12 @@ export default function perf(pi: ExtensionAPI): void {
 		if (value.kind === "reset") clearData();
 		else if (value.kind === "turn") {
 			const sample = "sample" in value ? normalizeSample(value.sample) : undefined;
-			if (sample) samples.push(sample);
+			if (sample) {
+				samples.push(sample);
+				latest = { sample, selectedModel: "selectedModel" in value && typeof value.selectedModel === "string"
+					? value.selectedModel : sample.model };
+			}
+			if ("failed" in value && value.failed === true) latest = undefined;
 			if ("tools" in value && Array.isArray(value.tools)) {
 				for (const valueTool of value.tools) {
 					const tool = normalizeTool(valueTool);
@@ -120,7 +126,7 @@ export default function perf(pi: ExtensionAPI): void {
 	}
 
 	function flushTurn(): void {
-		if (!ctx || (!pending.sample && !pending.tools?.length)) return;
+		if (!ctx || (!pending.sample && !pending.failed && !pending.tools?.length)) return;
 		const completed = pending;
 		pi.appendEntry(ENTRY, completed);
 		pending = { kind: "turn" };
@@ -131,7 +137,10 @@ export default function perf(pi: ExtensionAPI): void {
 	const resetTracking = track(pi, {
 		live: (next) => {
 			if (!ctx) return;
-			if (next && !live) liveModel = selectedModel;
+			if (next && !live) {
+				requestModel = selectedModel;
+				latest = undefined;
+			}
 			live = next;
 			publish();
 		},
@@ -140,8 +149,19 @@ export default function perf(pi: ExtensionAPI): void {
 			if (ctx && sample) {
 				live = null;
 				pending.sample = sample;
+				delete pending.failed;
+				if (requestModel && requestModel !== sample.model) pending.selectedModel = requestModel;
+				else delete pending.selectedModel;
+				latest = { sample, selectedModel: requestModel ?? sample.model };
 				publish();
 			}
+		},
+		failed: () => {
+			if (!ctx) return;
+			pending.failed = true;
+			latest = undefined;
+			live = null;
+			publish();
 		},
 		tool: (value) => {
 			const tool = normalizeTool(value);
@@ -161,10 +181,13 @@ export default function perf(pi: ExtensionAPI): void {
 		if (lastMode?.type === "custom") mode = readMode(lastMode.data) ?? mode;
 		pending = { kind: "turn" };
 		live = null;
-		liveModel = undefined;
+		requestModel = undefined;
 		selectedModel = nextCtx.model ? `${nextCtx.model.provider}/${nextCtx.model.id}` : undefined;
 		for (const entry of nextCtx.sessionManager.getBranch()) {
-			if (entry.type === "custom" && entry.customType === ENTRY) apply(entry.data);
+			// A branch can stop at the assistant before its telemetry entry,
+			// including failures recorded before perf stored failure markers.
+			if (entry.type === "message" && entry.message.role === "assistant") latest = undefined;
+			else if (entry.type === "custom" && entry.customType === ENTRY) apply(entry.data);
 		}
 		ctx = nextCtx;
 		publish();
