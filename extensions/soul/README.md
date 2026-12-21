@@ -1,9 +1,8 @@
 # soul
 
-For provider `ds` with model ID `deepseek-flash` and provider `homelab` with
-model ID `ccx/deepseek-flash`, Soul prepends a concise reasoning and response
-instruction to the full chained system prompt. This does not change the
-thinking level or enforce a token limit.
+For provider `ds` or `ccx` with model ID `deepseek-flash`, Soul prepends a
+concise reasoning and response instruction to the full chained system prompt.
+This does not change the thinking level or enforce a token limit.
 
 ## GPT policy
 

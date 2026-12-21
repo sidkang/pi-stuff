@@ -19,7 +19,7 @@ export default function soulExtension(pi: ExtensionAPI) {
 		if (!model) return;
 		if (
 			(model.provider === "ds" && model.id === "deepseek-flash") ||
-			(model.provider === "homelab" && model.id === "ccx/deepseek-flash")
+			(model.provider === "ccx" && model.id === "deepseek-flash")
 		) {
 			return { systemPrompt: `${DEEPSEEK_FLASH_POLICY}\n\n${event.systemPrompt}` };
 		}
