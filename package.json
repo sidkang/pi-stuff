@@ -12,6 +12,7 @@
     "extensions/codex-tools",
     "extensions/context",
     "extensions/goal",
+    "extensions/perf",
     "extensions/pi-image-gen",
     "extensions/soul",
     "extensions/uv",

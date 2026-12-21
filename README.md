@@ -13,6 +13,7 @@ Pi installs the npm dependencies of every extension. To turn items off, use the 
 
 - `skills/`: jj, librarian, quark, try-serve, web-browser.
 - `extensions/`: single-file extensions (`*.ts`) and directory extensions. Directories with npm dependencies or tests are npm workspaces.
+- [`perf`](extensions/perf/README.md): request-level TPS, TTFT and cache metrics, with compact footer or one expanded line and a `/perf` panel.
 
 Adapted items keep their upstream license in their directory:
 
@@ -20,6 +21,7 @@ Adapted items keep their upstream license in their directory:
 | --- | --- | --- |
 | `skills/librarian`, `skills/web-browser` | Apache-2.0 | [mitsuhiko/agent-stuff](https://github.com/mitsuhiko/agent-stuff) |
 | `skills/quark` | Apache-2.0 | [quark-clouddrive/quarkclouddrive_offical](https://github.com/quark-clouddrive/quarkclouddrive_offical) |
+| `extensions/perf` | MIT | [restevean/pi-tps-stats](https://github.com/restevean/pi-tps-stats) |
 | `extensions/pi-image-gen` | Apache-2.0 | [abhishek944/pi-image-gen](https://github.com/abhishek944/pi-image-gen) |
 
 Everything else is MIT (see [LICENSE](LICENSE)).
