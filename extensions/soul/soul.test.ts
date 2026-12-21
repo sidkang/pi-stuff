@@ -37,19 +37,19 @@ function run(id: string | undefined, files: { path: string; content: string }[])
 	);
 }
 
-test("only configured DeepSeek Flash routes prepend the policy to the full chained prompt", () => {
+test("only the exact deepseek-flash ID across providers prepends the policy to the full chained prompt", () => {
 	const files = [globalFile(), { ...project }];
 	const event = { systemPrompt: basePrompt, systemPromptOptions: { contextFiles: files } };
 	const expected = { systemPrompt: "Minimize thinking tokens. Reason only as much as necessary. Do not loop, re-evaluate correct ideas, or generate long theoretical discussions. Prefer action and verification over endless deliberation. Be concise in both thinking and final response.\n\n" + basePrompt };
-	for (const model of [{ provider: "ds", id: "deepseek-flash" }, { provider: "ccx", id: "deepseek-flash" }]) {
+	for (const model of [
+		{ provider: "ds", id: "deepseek-flash" },
+		{ provider: "tmp", id: "deepseek-flash" },
+		{ provider: "ccx", id: "deepseek-flash" },
+	]) {
 		assert.deepEqual(handler(event, { model }), expected);
 	}
-	for (const model of [
-		{ provider: "tmp", id: "deepseek-flash" },
-		{ provider: "ccx", id: "ccx/deepseek-flash" },
-		{ provider: "homelab", id: "ccx/deepseek-flash" },
-	]) {
-		assert.equal(handler(event, { model }), undefined);
+	for (const id of ["ccx/deepseek-flash", "gemini-2.5-flash", "deepseek-flash-preview", "DeepSeek-Flash"]) {
+		assert.equal(handler(event, { model: { provider: "ds", id } }), undefined);
 	}
 	assert.deepEqual(files, [globalFile(), project]);
 });

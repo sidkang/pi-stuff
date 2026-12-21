@@ -1,6 +1,6 @@
 # soul
 
-For provider `ds` or `ccx` with model ID `deepseek-flash`, Soul prepends a
+For the exact model ID `deepseek-flash`, regardless of provider, Soul prepends a
 concise reasoning and response instruction to the full chained system prompt.
 This does not change the thinking level or enforce a token limit.
 

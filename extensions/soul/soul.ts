@@ -17,10 +17,7 @@ export default function soulExtension(pi: ExtensionAPI) {
 	pi.on("before_agent_start", (event, ctx) => {
 		const model = ctx.model;
 		if (!model) return;
-		if (
-			(model.provider === "ds" && model.id === "deepseek-flash") ||
-			(model.provider === "ccx" && model.id === "deepseek-flash")
-		) {
+		if (model.id === "deepseek-flash") {
 			return { systemPrompt: `${DEEPSEEK_FLASH_POLICY}\n\n${event.systemPrompt}` };
 		}
 		if (!ANTI_OVERENGINEERING_MODELS.has(model.id)) return;
